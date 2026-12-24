@@ -1,6 +1,6 @@
 /*
  * Formulário "Indique sua empresa" v2 — envio direto para o ActiveCampaign (formulário #12)
- * via JSONP no proc.php, o mesmo mecanismo do embed oficial da AC.
+ * para o serviço eva-formularios (GCP).
  *
  * Configuração opcional, antes deste script:
  *   window.EVA_INDIQUE = { privacidadeUrl: 'https://…', teste: true };
@@ -9,11 +9,8 @@
  */
 (function () {
   var CONFIG = Object.assign({
-    endpoint: 'https://bastasentir.activehosted.com/proc.php',
-    u: '6AD0222C091DC',
+    endpoint: 'https://eva-formularios-386744499912.southamerica-east1.run.app/enviar',
     f: '12',
-    // `or` muda se o formulário #12 for salvo de novo na AC; nesse caso, atualizar aqui
-    or: 'ebb93716-167b-475e-8b5d-b9a99d06cca9',
     privacidadeUrl: '',
     teste: false,
     // chamado após uma indicação concluída (ex.: evento de analytics)
@@ -43,7 +40,7 @@
   var ok = raiz.querySelector('#ei-ok');
   var foot = raiz.querySelector('#ei-foot');
   var mais = raiz.querySelector('.ei-mais');
-  var atual = 1, enviando = false, timer = null;
+  var atual = 1, enviando = false;
 
   raiz.querySelectorAll('.ei-priv').forEach(function (a) {
     if (CONFIG.privacidadeUrl) a.href = CONFIG.privacidadeUrl;
@@ -129,25 +126,39 @@
   btnVoltar.addEventListener('click', function () { if (atual > 1) vaiPara(atual - 1); });
 
   function sucesso() {
-    clearTimeout(timer); enviando = false; btnAvancar.disabled = false;
+    enviando = false; btnAvancar.disabled = false;
     raiz.querySelector('#ei-ok-empresa').textContent = valor('empresa') || 'empresa';
     form.hidden = true; foot.hidden = true; ok.hidden = false; ok.focus();
     raiz.dispatchEvent(new CustomEvent('eva-indique:enviado', { bubbles: true, detail: { teste: CONFIG.teste } }));
     if (typeof CONFIG.aoEnviar === 'function') CONFIG.aoEnviar({ teste: CONFIG.teste });
   }
   function falha(msg) {
-    clearTimeout(timer); enviando = false;
+    enviando = false;
     btnAvancar.disabled = false; btnAvancar.textContent = 'Enviar indicação';
     erroGeral.textContent = msg; erroGeral.hidden = false;
   }
-  window._show_thank_you = function () { sucesso(); };
-  window._show_unsubscribe = function () { sucesso(); };
-  window._show_error = function (id, message) {
-    falha('Não conseguimos registrar a indicação' + (message ? ': ' + String(message).replace(/<[^>]+>/g, '') : '.') + ' Tente de novo.');
-  };
+
+  // Envio ao serviço eva-formularios (GCP), que substituiu a ActiveCampaign em 12/2026.
+  // Resolve só com a gravação confirmada. Os nomes dos campos continuam os da AC.
+  var ultimoEnvio = { corpo: '', id: '' };
+  function enviarAoServico(pares, limite) {
+    var corpo = new URLSearchParams(pares);
+    // mesmo preenchimento, mesmo id: tentar de novo não cria outro lead
+    if (corpo.toString() !== ultimoEnvio.corpo) {
+      ultimoEnvio = { corpo: corpo.toString(), id: window.crypto && crypto.randomUUID ? crypto.randomUUID() : '' };
+    }
+    corpo.append('envio_id', ultimoEnvio.id);
+    corpo.append('pagina', location.origin + location.pathname);
+    return new Promise(function (ok, falha) {
+      setTimeout(function () { falha(new Error('tempo')); }, limite);
+      fetch(CONFIG.endpoint, { method: 'POST', body: corpo, keepalive: true }).then(function (r) {
+        if (r.ok) ok(); else falha(new Error('servidor ' + r.status));
+      }, function () { falha(new Error('rede')); });
+    });
+  }
 
   function envia() {
-    var p = [['u', CONFIG.u], ['f', CONFIG.f], ['s', ''], ['c', '0'], ['m', '0'], ['act', 'sub'], ['v', '2'], ['or', CONFIG.or]];
+    var p = [['f', CONFIG.f]];
     Object.keys(MAPA).forEach(function (k) {
       var v = valor(k);
       if (k === 'contato_tel') { var d = v.replace(/\D/g, ''); v = d.length >= 10 ? '+55' + d : ''; }
@@ -163,13 +174,10 @@
       setTimeout(sucesso, 500);
       return;
     }
-    var s = document.createElement('script');
-    s.src = CONFIG.endpoint + '?' + p.map(function (x) {
-      return encodeURIComponent(x[0]) + '=' + encodeURIComponent(x[1]);
-    }).join('&') + '&jsonp=true';
-    s.onerror = function () { falha('Não conseguimos enviar. Verifique sua conexão e tente de novo.'); };
-    timer = setTimeout(function () { if (enviando) falha('O envio está demorando mais que o normal. Tente de novo.'); }, 15000);
-    document.head.appendChild(s);
+    enviarAoServico(p, 15000).then(sucesso, function (err) {
+      falha(err.message === 'tempo' ? 'O envio está demorando mais que o normal. Tente de novo.'
+        : 'Não conseguimos enviar. Verifique sua conexão e tente de novo.');
+    });
   }
 
   form.addEventListener('submit', function (e) {
